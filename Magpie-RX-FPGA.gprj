@@ -25,6 +25,14 @@
         <File path="src/ovr_detector.sv" type="file.verilog" enable="1"/>
         <File path="src/s_meter.sv" type="file.verilog" enable="1"/>
         <File path="src/sd_dac_my.sv" type="file.verilog" enable="1"/>
+        <File path="src/sd_recorder/rec_capture.sv" type="file.verilog" enable="1"/>
+        <File path="src/sd_recorder/rec_exfat_writer.sv" type="file.verilog" enable="1"/>
+        <File path="src/sd_recorder/rec_sd_block.sv" type="file.verilog" enable="1"/>
+        <File path="src/sd_recorder/rec_sector_ram.sv" type="file.verilog" enable="1"/>
+        <File path="src/sd_recorder/rec_spi_byte.sv" type="file.verilog" enable="1"/>
+        <File path="src/sd_recorder/rec_wav_header.sv" type="file.verilog" enable="1"/>
+        <File path="src/sd_recorder/rec_wav_packer.sv" type="file.verilog" enable="1"/>
+        <File path="src/sd_recorder/sd_wav_recorder.sv" type="file.verilog" enable="1"/>
         <File path="src/soft_clip.sv" type="file.verilog" enable="1"/>
         <File path="src/spdif_tx.v" type="file.verilog" enable="1"/>
         <File path="src/spi_interface.sv" type="file.verilog" enable="1"/>

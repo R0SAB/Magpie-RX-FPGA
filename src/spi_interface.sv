@@ -12,13 +12,19 @@ module spi_interface        // MODE 3
     output wire [1:0] modulation_out,
     output wire [1:0] bandwidth_out,
     output reg [7:0] volume_out,
+    output wire rec_start,
+    output wire rec_stop,
+    output reg [271:0] file_name,
 
     input wire [7:0] s_meter_value_in,
     input wire [7:0] status_byte_in
 );
 
 // ============================================================
-// SPI receive register (48 bits)
+// SPI receive register (320 bits = 40 bytes).
+// MOSI order: modes, volume, f0[31:24] ... f0[7:0], 34 ASCII bytes.
+// The filename has no NUL terminator; its first character is file_name[271:264].
+// The complete packet must be sent under one active-low CS.
 // ============================================================
 
 typedef struct packed
@@ -26,6 +32,7 @@ typedef struct packed
     logic [7:0]  modes;
     logic [7:0]  volume;
     logic [31:0] f0;
+    logic [271:0] file_name;
 
 } spi_rx_t;
 
@@ -50,10 +57,13 @@ spi_tx_t spi_tx;
 // Output registers
 // ============================================================
 
-reg [7:0] modes;
+reg [7:0] modes = 8'd0;
 
 assign modulation_out = modes[1:0];
 assign bandwidth_out  = modes[3:2];
+assign rec_start = modes[4];
+assign rec_stop  = modes[5];
+// Connect recorder feedback to status_byte_in[3] in the top-level module.
 
 
 // ============================================================
@@ -64,7 +74,7 @@ always @(posedge spi_sck)
 begin
     if (~spi_cs)
     begin
-        spi_rx <= {spi_rx[46:0], spi_mosi};
+        spi_rx <= {spi_rx[318:0], spi_mosi};
     end
 end
 
@@ -97,6 +107,7 @@ begin
         f0_word_out <= spi_rx.f0;
         volume_out  <= spi_rx.volume;
         modes       <= spi_rx.modes;
+        file_name   <= spi_rx.file_name;
     end
 end
 

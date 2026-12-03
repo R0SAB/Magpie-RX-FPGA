@@ -16,6 +16,11 @@ module top
 
     output wire spdif_out,
 
+    input wire sd_miso,
+    output wire sd_mosi,
+    output wire sd_sck,
+    output wire sd_cs,
+
     output wire probe_1,
     output wire probe_2
 );
@@ -42,15 +47,20 @@ assign clk_70M = (startup_delay == 27000000)? adc_dry : 0;
 
 // ######################### SPI INTERFACE ###########################
 
-wire [31:0]f0;
-wire [1:0]modulation;
-wire [1:0]bandwidth;
-wire [5:0]volume_5bit;
-wire [7:0]s_meter_value;
+wire [31:0] f0;
+wire [1:0] modulation;
+wire [1:0] bandwidth;
+wire [5:0] volume_5bit;
+wire [7:0] s_meter_value;
 
 wire status_ovr;
 wire status_sync_lock;
 wire status_iq_rot_dir;
+
+wire rec_start;
+wire rec_stop;
+wire rec_active;           
+wire [271:0] file_name;
 
 spi_interface inst_spi
 (
@@ -64,12 +74,15 @@ spi_interface inst_spi
     .bandwidth_out(bandwidth),
     .volume_out(volume_5bit),
 
+    .rec_start(rec_start),
+    .rec_stop(rec_stop),
+    .file_name(file_name),
+
     .s_meter_value_in(s_meter_value),
-    .status_byte_in({5'b0, status_iq_rot_dir, status_sync_lock, status_ovr}),
+    .status_byte_in({4'b0, rec_active, status_iq_rot_dir, status_sync_lock, status_ovr}),
 
     .clk_70M(clk_70M)
 );
-
 
 // ############################# ADC OVR DETECTOR ##############################
 
@@ -322,25 +335,50 @@ inst_spdif
 
 
 
-// ############################# MCU SS CLOCK ###############################
-
-wire ss_clk_H;
-
-assign mcu_ss_clk = 0;
+// ############################# RECORDER ###############################
 
 /*
-mcu_ss_pll your_instance_name
-(
-    .clkout0(ss_clk_H),
-    .clkin(clk_50M)
-);
+reg rec_samp_clk;
+reg [1:0]rec_samp_clk_div;
+reg [15:0]rec_samp_reg;
 
-mcu_ss_generator inst_mcu_ss
-(
-    .clk_H(ss_clk_H),           // 200 MHz
-    .ss_clk_out(mcu_ss_clk)       // 8 MHz + 1/32
-);
+always @ (posedge clk_44k) rec_samp_clk_div <= rec_samp_clk_div + 1;
+
+always @ (posedge clk_50M)
+begin
+    rec_samp_clk <= rec_samp_clk_div[1];
+    rec_samp_reg <= soft_clip_out;
+end
 */
 
+reg [1:0]rec_samp_clk_div;
+wire rec_samp_clk = rec_samp_clk_div[1];
+
+always @ (posedge clk_44k) rec_samp_clk_div <= rec_samp_clk_div + 1;
+
+
+sd_wav_recorder
+#(
+    .CLK_HZ(50000000),
+    .FIFO_ADDR_BITS(14),
+    .MIN_SAMPLES(-1),
+    .SAMPLE_RATE_HZ(11025)
+)
+inst_recorder
+(
+    .samp_in(soft_clip_out),
+    .samp_clk(rec_samp_clk),
+    .clk_H(clk_50M),
+    .file_name(file_name),
+    .start(rec_start),
+    .stop(rec_stop),
+    .error_code(),
+    .busy(),
+    .active(rec_active),
+    .sd_miso(sd_miso),
+    .sd_mosi(sd_mosi),
+    .sd_sck(sd_sck),
+    .sd_cs(sd_cs)
+);
 
 endmodule
