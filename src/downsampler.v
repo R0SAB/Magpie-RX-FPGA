@@ -4,8 +4,8 @@ module downsampler
     input wire signed [15:0]het_Q_in,
     input wire clk_70M,
 
-    output reg [23:0]downsamp_I_out,
-    output reg [23:0]downsamp_Q_out,
+    output wire [23:0]downsamp_I_out,
+    output wire [23:0]downsamp_Q_out,
     output reg clk_441k,
     output reg clk_44k
 
@@ -74,9 +74,6 @@ inst_cic_Q
 // ########################## FIR DECIM #############################
 
 
-wire signed [23:0]fir_output_I;
-wire signed [23:0]fir_output_Q;
-
 fir
 #(
 	.ORDER(150),
@@ -93,48 +90,9 @@ inst_fir_1
 	.samp_clk(clk_441k),
 	.in_1(cic_I_out),
 	.in_2(cic_Q_out),
-    .out_1(fir_output_I),
-	.out_2(fir_output_Q)
+    .out_1(downsamp_I_out),
+	.out_2(downsamp_Q_out)
 );
-
-
-localparam NB_DET_TAU_BITS = 9;
-localparam NB_SHIFT_BITS   = 2;
-
-reg [NB_DET_TAU_BITS+23:0] nb_itgr_I = 0;
-reg [NB_DET_TAU_BITS+23:0] nb_itgr_Q = 0;
-
-wire [23:0] nb_det_I = nb_itgr_I >> NB_DET_TAU_BITS;
-wire [23:0] nb_det_Q = nb_itgr_Q >> NB_DET_TAU_BITS;
-
-wire [23:0] abs_I = fir_output_I[23] ? -fir_output_I : fir_output_I;
-wire [23:0] abs_Q = fir_output_Q[23] ? -fir_output_Q : fir_output_Q;
-
-wire [23+NB_SHIFT_BITS:0] threshold_I = {nb_det_I, {NB_SHIFT_BITS{1'b0}}};
-wire [23+NB_SHIFT_BITS:0] threshold_Q = {nb_det_Q, {NB_SHIFT_BITS{1'b0}}};
-
-wire I_bad = abs_I > threshold_I;
-wire Q_bad = abs_Q > threshold_Q;
-
-always @ (posedge clk_441k)
-begin
-
-    nb_itgr_I <= nb_itgr_I + abs_I - nb_det_I;
-    nb_itgr_Q <= nb_itgr_Q + abs_Q - nb_det_Q;
-
-    if(I_bad || Q_bad)
-    begin
-        downsamp_I_out <= 0;
-        downsamp_Q_out <= 0;
-    end
-    else
-    begin
-        downsamp_I_out <= fir_output_I;
-        downsamp_Q_out <= fir_output_Q;
-    end
-
-end
-
 
 
 
