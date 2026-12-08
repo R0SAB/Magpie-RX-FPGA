@@ -293,12 +293,23 @@ soft_clip inst_soft_clip
     .audio_out(soft_clip_out)
 );
 
+
+wire signed [15:0]mov_avg_out;
+
+moving_average_6 inst_audio_cleanup
+(
+    .clk_44k(clk_44k),
+    .audio_in(soft_clip_out),
+    .audio_out(mov_avg_out)
+);
+
+
 wire signed [15:0]volume_audio_out;
 
 volume_control inst_volume
 (
     .volume_in(volume_5bit),
-    .audio_in(soft_clip_out),
+    .audio_in(mov_avg_out),
     .audio_out(volume_audio_out),
     .clk_44k(clk_44k),
     .clk_H(clk_70M)
@@ -325,8 +336,8 @@ spdif_tx
 )
 inst_spdif
 (
-    .L_in(soft_clip_out),
-    .R_in(soft_clip_out),
+    .L_in(mov_avg_out),
+    .R_in(mov_avg_out),
     .samp_clk_in(clk_44k),
     .clk_H(clk_70M),
     .spdif_out(spdif_out)
@@ -366,7 +377,7 @@ sd_wav_recorder
 )
 inst_recorder
 (
-    .samp_in(soft_clip_out),
+    .samp_in(mov_avg_out),
     .samp_clk(rec_samp_clk),
     .clk_H(clk_50M),
     .file_name(file_name),

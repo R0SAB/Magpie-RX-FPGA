@@ -6,8 +6,8 @@ module downsampler #(
     input wire signed [15:0]het_Q_in,
     input wire clk_70M,
 
-    output reg [23:0]downsamp_I_out,
-    output reg [23:0]downsamp_Q_out,
+    output wire [23:0]downsamp_I_out,
+    output wire [23:0]downsamp_Q_out,
     output reg clk_441k,
     output reg clk_44k
 
@@ -75,9 +75,6 @@ inst_cic_Q
 
 // ########################## FIR DECIM #############################
 
-
-wire signed [23:0]fir_output_I;
-wire signed [23:0]fir_output_Q;
 
 fir
 #(
