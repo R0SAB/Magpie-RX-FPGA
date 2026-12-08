@@ -1,4 +1,6 @@
-module downsampler
+module downsampler #(
+    parameter integer TAU_BITS = 12
+)
 (
     input wire signed [15:0]het_I_in,
     input wire signed [15:0]het_Q_in,
@@ -83,7 +85,7 @@ fir
 	.IN_MSB(23),
 	.OUT_MSB(23),
 	.TAPS_MSB(23),
-	.GAIN_BITS(4),
+	.GAIN_BITS(3),
 	.ROM_FILE("src/fir_coeffs/fir_decim.txt"),
 	.SAMP_SKIP(0)
 )
@@ -98,44 +100,49 @@ inst_fir_1
 );
 
 
-localparam NB_DET_TAU_BITS = 9;
-localparam NB_SHIFT_BITS   = 2;
+// Post-FIR noise blanker. Capture the same pair seen by the serial CORDIC.
+reg signed [23:0] sample_I = 0, sample_Q = 0;
+reg signed [23:0] delayed_I = 0, delayed_Q = 0;
+reg [1:0] valid = 0;
 
-reg [NB_DET_TAU_BITS+23:0] nb_itgr_I = 0;
-reg [NB_DET_TAU_BITS+23:0] nb_itgr_Q = 0;
+wire [25:0] magnitude;
+cordic_fullser_angmag #(
+    .STAGES(15),       // 134 fast clocks per calculation, 160 available
+    .IN_MSB(24),       // Sign extension gives full-scale I/Q a guard bit
+    .ANG_MSB(20)
+) nb_cordic (
+    .cos_in({sample_I[23], sample_I}),
+    .sin_in({sample_Q[23], sample_Q}),
+    .mag_out(magnitude),
+    .ang_out(),
+    .samp_clk(clk_441k),
+    .clk_H(clk_70M)
+);
 
-wire [23:0] nb_det_I = nb_itgr_I >> NB_DET_TAU_BITS;
-wire [23:0] nb_det_Q = nb_itgr_Q >> NB_DET_TAU_BITS;
+// One-pole mean, alpha = 2^(-TAU_BITS); 9.29 ms at 441 kHz for 12.
+localparam NB_SHIFT_BITS = 2;
+reg [25+TAU_BITS:0] mean_acc = 0;
+wire [25:0] mean_mag = mean_acc >> TAU_BITS;
+wire [25+NB_SHIFT_BITS:0] threshold = {mean_mag, {NB_SHIFT_BITS{1'b0}}};
 
-wire [23:0] abs_I = fir_output_I[23] ? -fir_output_I : fir_output_I;
-wire [23:0] abs_Q = fir_output_Q[23] ? -fir_output_Q : fir_output_Q;
+// At edge n+1 the CORDIC publishes the magnitude for pair n shortly
+// after the sample edge. Both are available here at edge n+2.
+always @(posedge clk_441k) begin
+    sample_I <= fir_output_I;
+    sample_Q <= fir_output_Q;
+    delayed_I <= sample_I;
+    delayed_Q <= sample_Q;
+    valid <= {valid[0], 1'b1};
+    if (valid[1])
+        mean_acc <= mean_acc - mean_mag + magnitude;
 
-wire [23+NB_SHIFT_BITS:0] threshold_I = {nb_det_I, {NB_SHIFT_BITS{1'b0}}};
-wire [23+NB_SHIFT_BITS:0] threshold_Q = {nb_det_Q, {NB_SHIFT_BITS{1'b0}}};
-
-wire I_bad = abs_I > threshold_I;
-wire Q_bad = abs_Q > threshold_Q;
-
-always @ (posedge clk_441k)
-begin
-
-    nb_itgr_I <= nb_itgr_I + abs_I - nb_det_I;
-    nb_itgr_Q <= nb_itgr_Q + abs_Q - nb_det_Q;
-
-    if(I_bad || Q_bad)
-    begin
+    if (valid[1] && magnitude <= threshold) begin
+        downsamp_I_out <= delayed_I;
+        downsamp_Q_out <= delayed_Q;
+    end else begin
         downsamp_I_out <= 0;
         downsamp_Q_out <= 0;
     end
-    else
-    begin
-        downsamp_I_out <= fir_output_I;
-        downsamp_Q_out <= fir_output_Q;
-    end
-
 end
-
-
-
 
 endmodule
