@@ -103,7 +103,9 @@ inst_fir_1
 // Post-FIR noise blanker. Capture the same pair seen by the serial CORDIC.
 reg signed [23:0] sample_I = 0, sample_Q = 0;
 reg signed [23:0] delayed_I = 0, delayed_Q = 0;
-reg [1:0] valid = 0;
+reg signed [23:0] center_I = 0, center_Q = 0;
+reg [2:0] valid = 0;
+reg [1:0] bad_history = 0;
 
 wire [25:0] magnitude;
 cordic_fullser_angmag #(
@@ -125,6 +127,8 @@ reg [25+TAU_BITS:0] mean_acc = 0;
 wire [25:0] mean_mag = mean_acc >> TAU_BITS;
 wire [25+NB_SHIFT_BITS:0] threshold = {mean_mag, {NB_SHIFT_BITS{1'b0}}};
 
+wire bad_now = valid[1] && magnitude > threshold;
+
 // At edge n+1 the CORDIC publishes the magnitude for pair n shortly
 // after the sample edge. Both are available here at edge n+2.
 always @(posedge clk_441k) begin
@@ -132,13 +136,17 @@ always @(posedge clk_441k) begin
     sample_Q <= fir_output_Q;
     delayed_I <= sample_I;
     delayed_Q <= sample_Q;
-    valid <= {valid[0], 1'b1};
+    center_I <= delayed_I;
+    center_Q <= delayed_Q;
+    valid <= {valid[1:0], 1'b1};
+    bad_history <= {bad_history[0], bad_now};
     if (valid[1])
         mean_acc <= mean_acc - mean_mag + magnitude;
 
-    if (valid[1] && magnitude <= threshold) begin
-        downsamp_I_out <= delayed_I;
-        downsamp_Q_out <= delayed_Q;
+    // For center n, test flags n-1, n and n+1 before releasing the pair.
+    if (valid[2] && !(|bad_history) && !bad_now) begin
+        downsamp_I_out <= center_I;
+        downsamp_Q_out <= center_Q;
     end else begin
         downsamp_I_out <= 0;
         downsamp_Q_out <= 0;
