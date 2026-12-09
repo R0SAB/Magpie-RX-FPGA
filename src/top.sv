@@ -365,7 +365,7 @@ end
 reg [1:0]rec_samp_clk_div;
 wire rec_samp_clk = rec_samp_clk_div[1];
 
-always @ (posedge clk_44k) rec_samp_clk_div <= rec_samp_clk_div + 1;
+always @ (negedge clk_44k) rec_samp_clk_div <= rec_samp_clk_div + 1;
 
 
 sd_wav_recorder
