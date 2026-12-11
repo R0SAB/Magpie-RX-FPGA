@@ -1,7 +1,7 @@
-// Blocking SD-SPI operations. done implies CS high and trailing clocks sent.
-// op: 0 init, 1 read, 2 write, 3 get status. Shared sector RAM has synchronous read.
+// Audio-block done releases sector RAM; CS stays low until audio-end completes.
+// op: 0 init, 1 read, 2 write, 3 status, 4 consecutive CMD25 audio block, 5 end stream. Shared sector RAM has synchronous read.
 module rec_sd_block #(parameter integer CLK_HZ=27000000)(
-    input wire clk, request, input wire [1:0] op, input wire [31:0] lba,
+    input wire clk, request, input wire [2:0] op, input wire [31:0] lba,
     output reg done=0, output reg [7:0] error=0, output reg [31:0] last_lba=0,
     output reg [8:0] addr=0, output reg we=0, output reg [7:0] wd=0,
     input wire [7:0] rd, input wire miso, output wire mosi,sck, output reg cs=1
@@ -11,7 +11,9 @@ reg [7:0] tx=8'hff;
 wire [7:0] rx;
 wire byte_done;
 rec_spi_byte #(.CLK_HZ(CLK_HZ)) phy(clk,slow,launch,tx,miso,mosi,sck,rx,byte_done);
-reg [1:0] operation=0;
+localparam [2:0] OP_AUDIO_BLOCK=4, OP_AUDIO_END=5;
+reg [2:0] operation=0;
+reg stream_open=0;
 reg [31:0] argument=0, ext=0;
 reg [5:0] command=0;
 reg [7:0] count=0, response=0;
@@ -158,6 +160,8 @@ localparam [6:0] S_CRC_ERROR = 7'd115;
 localparam [6:0] S_FINISH = 7'd116;
 localparam [6:0] S_FINISH_1 = 7'd117;
 localparam [6:0] S_FINISH_2 = 7'd118;
+localparam [6:0] S_BLOCK_DONE=119, S_STOP_TOKEN=120, S_STOP_GAP=121,
+                 S_REJECT_WAIT=122, S_REJECT_READY=123, S_ABORT_RESPONSE=124;
 reg [6:0] state = S_IDLE;
 reg [6:0] return_cmd = 0;
 reg [6:0] return_token = 0;
@@ -174,14 +178,17 @@ always @(posedge clk) begin
             operation <= op;
             error <= 0;
             timing <= 1;
-            state <= (op==0) ? S_INITIALIZE : S_IDLE_2;
+            if(stream_open && op==OP_AUDIO_BLOCK) state <= S_IDLE_6;
+            else if(stream_open && op==OP_AUDIO_END) state <= S_STOP_TOKEN;
+            else if(stream_open || op==OP_AUDIO_END) state <= S_STATUS_ERROR;
+            else state <= (op==0) ? S_INITIALIZE : S_IDLE_2;
         end
         S_IDLE_2: begin
             cs <= 0;
             state <= (op==3) ? S_CHECK_STATUS : S_IDLE_3;
         end
         S_IDLE_3: begin
-            command <= op==1 ? 17 : 24;
+            command <= op==1 ? 17 : op==OP_AUDIO_BLOCK ? 25 : 24;
             argument <= lba;
             state <= S_IDLE_4;
         end
@@ -195,7 +202,11 @@ always @(posedge clk) begin
         S_IDLE_6: begin
             index <= 0;
             crc <= 0;
-            state <= (operation==2) ? S_WRITE_DATA : S_IDLE_7;
+            if(operation==OP_AUDIO_BLOCK) begin
+                stream_open <= 1;
+                return_ff <= S_WRITE_DATA;
+                state <= S_FF;
+            end else state <= (operation==2) ? S_WRITE_DATA : S_IDLE_7;
         end
         S_IDLE_7: begin
             return_token <= S_READ_LOOP;
@@ -238,7 +249,7 @@ always @(posedge clk) begin
         end
         // Send data token, payload and CRC; then require card status.
         S_WRITE_DATA: begin
-            tx <= 8'hfe;
+            tx <= stream_open ? 8'hfc : 8'hfe;
             state <= S_WRITE_DATA_1;
         end
         S_WRITE_DATA_1: begin
@@ -295,7 +306,11 @@ always @(posedge clk) begin
             state <= (rx==8'hff) ? S_DATA_RESPONSE : S_DATA_RESPONSE_3;
         end
         S_DATA_RESPONSE_3: begin
-            state <= (rx[4:0]!=5'b00101) ? S_STATUS_ERROR : S_BUSY_WAIT;
+            if(rx[4:0]==5'b00101) state <= S_BUSY_WAIT;
+            else if(stream_open) begin
+                error <= 8'h05;
+                state <= S_REJECT_WAIT;
+            end else state <= S_STATUS_ERROR;
         end
         S_BUSY_WAIT: begin
             return_ff <= S_BUSY_WAIT_1;
@@ -305,7 +320,44 @@ always @(posedge clk) begin
             state <= (timeout) ? S_TIME_ERROR : S_BUSY_WAIT_2;
         end
         S_BUSY_WAIT_2: begin
-            state <= (rx!=8'hff) ? S_BUSY_WAIT : S_CHECK_STATUS;
+            if(rx!=8'hff) state <= S_BUSY_WAIT;
+            else if(error!=0) state <= S_FINISH;
+            else state <= stream_open ? S_BLOCK_DONE : S_CHECK_STATUS;
+        end
+        S_BLOCK_DONE: begin
+            timing <= 0;
+            done <= 1;
+            state <= S_IDLE;
+        end
+        S_STOP_TOKEN: begin
+            stream_open <= 0;
+            tx <= 8'hfd;
+            return_send <= S_STOP_GAP;
+            state <= S_SEND;
+        end
+        S_STOP_GAP: begin
+            // Allow one byte for the card to start driving stop-token busy.
+            return_ff <= S_BUSY_WAIT;
+            state <= S_FF;
+        end
+        S_REJECT_WAIT: begin
+            return_ff <= S_REJECT_READY;
+            state <= S_FF;
+        end
+        S_REJECT_READY: begin
+            if(timeout) state <= S_TIME_ERROR;
+            else if(rx!=8'hff) state <= S_REJECT_WAIT;
+            else begin
+                command <= 12;
+                argument <= 0;
+                stream_open <= 0;
+                return_cmd <= S_ABORT_RESPONSE;
+                state <= S_CMD;
+            end
+        end
+        S_ABORT_RESPONSE: begin
+            // CMD12 returns R1b. Preserve the write error after busy clears.
+            state <= S_BUSY_WAIT;
         end
         S_CHECK_STATUS: begin
             command <= 13;
@@ -551,7 +603,10 @@ always @(posedge clk) begin
         end
         S_CMD_LOOP_5: begin
             count <= 0;
-            state <= S_RESPONSE_LOOP;
+            if(command==12) begin
+                return_ff <= S_RESPONSE_LOOP; // discard CMD12 stuff byte
+                state <= S_FF;
+            end else state <= S_RESPONSE_LOOP;
         end
         S_RESPONSE_LOOP: begin
             return_ff <= S_RESPONSE_LOOP_1;
@@ -620,6 +675,7 @@ always @(posedge clk) begin
             state <= S_FINISH;
         end
         S_FINISH: begin
+            stream_open <= 0;
             cs <= 1;
             timing <= 0;
             state <= S_FINISH_1;

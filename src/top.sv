@@ -373,7 +373,8 @@ sd_wav_recorder
     .CLK_HZ(50000000),
     .FIFO_ADDR_BITS(14),
     .MIN_SAMPLES(-1),
-    .SAMPLE_RATE_HZ(11025)
+    .SAMPLE_RATE_HZ(11025),
+    .USE_CMD25(1)
 )
 inst_recorder
 (

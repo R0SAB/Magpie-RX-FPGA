@@ -1,11 +1,13 @@
 // Add this module to the receiver top. start, stop, file_name are synchronous
-// to clk_H. A sample is available on each rising edge of samp_clk.
+// to clk_H. Hold file_name stable from start through completion (busy=active=0).
+// A sample is available on each rising edge of samp_clk.
 // sd_cs is active low. All pins must be constrained by the board top.
 module sd_wav_recorder #(
     parameter integer CLK_HZ=27000000,
     parameter integer FIFO_ADDR_BITS=14,
     parameter integer MIN_SAMPLES=-1,
-    parameter integer SAMPLE_RATE_HZ=11025
+    parameter integer SAMPLE_RATE_HZ=11025,
+    parameter bit USE_CMD25=1
 )(
     input wire [15:0] samp_in, input wire samp_clk, clk_H,
     input wire [271:0] file_name, input wire start, stop,
@@ -16,7 +18,6 @@ module sd_wav_recorder #(
     reg old_start=0,old_stop=0;
     wire start_edge=start && !old_start, stop_edge=stop && !old_stop;
     wire accept_start=start_edge && !stop_edge && !busy && !active;
-    reg [271:0] session_name=0;
     reg capture=0, stop_pending=0, pending_start=0;
     wire empty,armed,halted,overflow,sample_ready,sample_valid,dropping;
     wire [15:0] sample_data;
@@ -29,7 +30,7 @@ module sd_wav_recorder #(
     reg launch=0;
     reg [1:0] mode=0;
     wire done,opened,sd_req,sd_done,sd_owns_ram,bank,fs_we,sd_we;
-    wire [1:0] sd_op;
+    wire [2:0] sd_op;
     wire [7:0] fs_error,sd_error,fs_wd,sd_wd,ram_rd;
     wire [31:0] lba,last_lba;
     wire [8:0] fs_addr,sd_addr;
@@ -47,7 +48,7 @@ module sd_wav_recorder #(
     rec_sd_block #(.CLK_HZ(CLK_HZ)) disk(.clk(clk_H),.request(sd_req),.op(sd_op),
         .lba(lba),.done(sd_done),.error(sd_error),.last_lba(last_lba),.addr(sd_addr),
         .we(sd_we),.wd(sd_wd),.rd(ram_rd),.miso(sd_miso),.mosi(sd_mosi),.sck(sd_sck),.cs(sd_cs));
-    rec_exfat_writer #(.SAMPLE_RATE_HZ(SAMPLE_RATE_HZ)) filesystem(.clk(clk_H),.launch(launch),.cancel_probe(pending_start),.mode(mode),.filename(session_name),
+    rec_exfat_writer #(.USE_CMD25(USE_CMD25),.SAMPLE_RATE_HZ(SAMPLE_RATE_HZ)) filesystem(.clk(clk_H),.launch(launch),.cancel_probe(pending_start),.mode(mode),.filename(file_name),
         .done(done),.opened(opened),.error(fs_error),.stream_finished(halted && empty),
         .overflow(overflow),.sample_valid(sample_valid),.pcm_writing(pcm_writing),.size_limit(size_limit),
         .fill(pcm_fill),.packed_payload(packed_payload),.allow_samples(allow_samples),
@@ -71,7 +72,7 @@ module sd_wav_recorder #(
         previous_drop<=dropping;
         old_start<=start; old_stop<=stop; launch<=0;
         if(accept_start) begin
-            session_name<=file_name; capture<=1; stop_pending<=0;
+            capture<=1; stop_pending<=0;
             busy<=1; pending_start<=1;
         end
         if(stop_edge && !start_edge && capture) begin

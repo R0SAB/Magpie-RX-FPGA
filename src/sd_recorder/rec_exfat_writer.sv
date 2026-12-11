@@ -1,10 +1,10 @@
-module rec_exfat_writer #(parameter integer PREALLOC_CLUSTERS=16, SAMPLE_RATE_HZ=11025) (
+module rec_exfat_writer #(parameter integer PREALLOC_CLUSTERS=16, SAMPLE_RATE_HZ=11025, parameter bit USE_CMD25=1) (
     input wire clk, launch, cancel_probe, input wire [1:0] mode, input wire [271:0] filename,
     output reg done=0, output reg opened=0, output reg [7:0] error=0,
     input wire sample_valid, stream_finished, overflow, pcm_writing, size_limit,
     input wire [9:0] fill, input wire [31:0] packed_payload,
     output wire allow_samples, begin_file, sector_saved,
-    output reg sd_req=0, output reg [1:0] sd_op=0, output reg [31:0] lba=0,
+    output reg sd_req=0, output reg [2:0] sd_op=0, output reg [31:0] lba=0,
     input wire sd_done, input wire [7:0] sd_error, input wire [31:0] last_lba,
     output reg sd_owns_ram=0, output reg bank=0, output wire [8:0] addr,
     output reg we=0, output reg [7:0] wd=0, input wire [7:0] rd
@@ -83,6 +83,8 @@ assign allow_samples=(state==AUDIO);
 assign begin_file=(state==IDLE && launch);
 assign sector_saved=(state==AUDIO_SAVED);
 reg closing, extend_root;
+localparam [2:0] OP_AUDIO_BLOCK=4, OP_AUDIO_END=5;
+reg stream_open=0;
 state_t pad_return;
 reg [2:0] entry_no;
 reg [4:0] field_no;
@@ -571,8 +573,15 @@ wire [32:0] alu_result={1'b0,acc}+{1'b0,(alu_b^{32{subtract}})}+subtract;
 task automatic micro(input [8:0] routine,input state_t ret);
     begin pc<=routine; phase<=FETCH; resume_state<=ret; state<=MICRO; end
 endtask
-task automatic io(input [1:0] op,input [8:0] routine,input logic ram_bank,input state_t ret);
+task automatic io(input [2:0] op,input [8:0] routine,input logic ram_bank,input state_t ret);
     begin sd_op<=op; bank<=ram_bank; micro(routine,ret); end
+endtask
+// Release CMD25 before changing cluster, touching metadata or patching the WAV.
+task automatic leave_stream(input state_t next_state);
+    if(USE_CMD25 && stream_open) begin
+        stream_open<=0;
+        io(OP_AUDIO_END,U_ZERO_LBA_IO,1,next_state);
+    end else state<=next_state;
 endtask
 task automatic fat(input [31:0] target,input logic edit_entry,input [31:0] value,input state_t ret);
     begin fat_target<=target; fat_edit<=edit_entry; fat_value<=value;
@@ -621,7 +630,7 @@ always @(posedge clk) begin
     we<=0; sd_req<=0; opened<=0; done<=0;
     case(state)
     IDLE: if(launch) begin
-        action<=mode; error<=0; closing_error<=0;
+        stream_open<=0; action<=mode; error<=0; closing_error<=0;
         prefetch<=0; exhausted<=0; has_spare<=0; trimming<=0;
         extend_root<=0; use_saved_size<=0; cluster_ended<=0; saved_payload<=0; first_cluster<=0; tail_cluster<=0; closing<=0;
         bitmap_first<=0; found_upcase<=0; candidate<=0; expect_stream<=0;
@@ -897,7 +906,7 @@ always @(posedge clk) begin
             closing<=1; if(overflow) closing_error<=8'h17;
             state<=AUDIO_NEXT;
         end else if(!sample_valid && RUN_LIMIT>1 && !has_spare && !exhausted && data_sector>=128) begin
-            prefetch<=1; state<=ALLOC_BEGIN;
+            prefetch<=1; leave_stream(ALLOC_BEGIN);
         end
     end
     AUDIO_NEXT: if(fill==512 || (closing && fill!=0)) begin
@@ -908,12 +917,17 @@ always @(posedge clk) begin
             end
             else if(fill!=512) begin offset<=fill[8:0]; pad_return<=AUDIO_FLUSH; state<=PAD_SECTOR; end
             else state<=AUDIO_FLUSH;
-        end else if(closing) state<=CLOSE_HEADER;
+        end else if(closing) leave_stream(CLOSE_HEADER);
         else state<=AUDIO;
-    AUDIO_FLUSH: io(2,U_DATA_IO,1,AUDIO_SAVED);
+    AUDIO_FLUSH: begin
+        stream_open<=USE_CMD25;
+        io(USE_CMD25 ? OP_AUDIO_BLOCK : 3'd2,U_DATA_IO,1,AUDIO_SAVED);
+    end
     AUDIO_SAVED: begin cluster_ended<=(&data_sector); saved_payload<=payload;
         data_lba<=data_lba+1'b1; data_sector<=data_sector+1'b1;
-        if(closing) state<=CLOSE_HEADER; else state<=AUDIO;
+        if(closing) leave_stream(CLOSE_HEADER);
+        else if(&data_sector) leave_stream(AUDIO);
+        else state<=AUDIO;
     end
     CLOSE_HEADER: begin closing<=1; header_pos<=0; io(1,U_FIRST_IO,1,CLOSE_PATCH); end
     CLOSE_PATCH: begin main_addr<=header_pos; wd<=header_byte; we<=1; header_pos<=header_pos+1'b1;
